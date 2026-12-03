@@ -32,6 +32,16 @@ def runner_sort_key(artifact_dir_name: str) -> tuple[int, tuple[int, ...], str]:
     return (family, nums, low)
 
 
+REQUIRED_PLATFORM_PATTERNS = {
+    "linux/x64": re.compile(r"manylinux.*x86_64\.whl$"),
+    "linux/arm64": re.compile(r"manylinux.*aarch64\.whl$"),
+    "macos/x64": re.compile(r"macosx_.*_x86_64\.whl$"),
+    "macos/arm64": re.compile(r"macosx_.*_arm64\.whl$"),
+    "windows/x64": re.compile(r"win_amd64\.whl$"),
+    "windows/arm64": re.compile(r"win_arm64\.whl$"),
+}
+
+
 def prepare_release_assets(
     input_dir: Path,
     output_dir: Path,
@@ -40,6 +50,7 @@ def prepare_release_assets(
     python_boringssl_tag: str,
     python_version: str,
     boringssl_version: str,
+    require_all_platforms: bool = False,
 ) -> dict[str, object]:
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -74,6 +85,18 @@ def prepare_release_assets(
     if not wheels_meta:
         raise RuntimeError(f"No .whl files found under {input_dir}")
 
+    if require_all_platforms:
+        wheel_names = list(wheels_meta.keys())
+        missing_platforms = [
+            target
+            for target, rx in REQUIRED_PLATFORM_PATTERNS.items()
+            if not any(rx.search(w) for w in wheel_names)
+        ]
+        if missing_platforms:
+            raise RuntimeError(
+                f"Incomplete wheel set ({len(wheel_names)} wheels); missing required platform wheels: {missing_platforms}"
+            )
+
     (output_dir / "SHA256SUMS.txt").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
 
     manifest = {
@@ -107,6 +130,7 @@ def main() -> int:
         python_boringssl_tag=args.python_boringssl_tag,
         python_version=args.python_version,
         boringssl_version=args.boringssl_version,
+        require_all_platforms=True,
     )
     print(f"Prepared {len(manifest['wheels'])} unique wheels in {args.output_dir}:")
     for name, info in manifest["wheels"].items():

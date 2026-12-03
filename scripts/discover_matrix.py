@@ -156,6 +156,12 @@ def parse_available_runners_from_readme(readme_text: str, free_only: bool = True
         is_vs2026 = "-vs2026" in low_chosen
         is_preview = "preview" in image_cell.lower() or "beta" in image_cell.lower()
         is_deprecated = "deprecated" in image_cell.lower()
+        dep_issue_match = (
+            re.search(r"https://github\.com/actions/runner-images/issues/(\d+)", image_cell)
+            if is_deprecated
+            else None
+        )
+        deprecation_issue_id = dep_issue_match.group(1) if dep_issue_match else None
 
         # Normalize windows-latest alias if row contains both windows-2025 and windows-latest or similar
         arch = _normalize_arch(arch_cell, chosen_label)
@@ -165,7 +171,7 @@ def parse_available_runners_from_readme(readme_text: str, free_only: bool = True
             (free_only and is_paid)
             or is_slim
             or is_vs2026
-            or is_deprecated
+            or (is_deprecated and not deprecation_issue_id)
         )
 
         seen_labels.add(chosen_label)
@@ -179,6 +185,7 @@ def parse_available_runners_from_readme(readme_text: str, free_only: bool = True
                 "aliases": aliases,
                 "preview": is_preview,
                 "deprecated": is_deprecated,
+                "deprecation_issue_id": deprecation_issue_id,
                 "paid": is_paid,
                 "active": active,
             }
@@ -237,26 +244,24 @@ def parse_brownout_from_issue(body: str, reference_year: int | None = None) -> t
     return first_brownout, cutoff_date
 
 
-def fetch_runner_brownouts(labels: list[str], token: str | None = None) -> dict[str, tuple[date | None, date | None]]:
-    """Query open actions/runner-images announcement issues for brownout schedules."""
-    issues = github_api_get(f"repos/{RUNNER_IMAGES_REPO}/issues?state=open&per_page=50", token=token)
+def fetch_runner_brownouts(
+    runners: list[dict[str, Any]], token: str | None = None
+) -> dict[str, tuple[date | None, date | None]]:
+    """Query linked actions/runner-images deprecation issues (from README badges) for brownout schedules."""
     result: dict[str, tuple[date | None, date | None]] = {}
-    if not isinstance(issues, list):
-        return result
+    issue_cache: dict[str, tuple[date | None, date | None]] = {}
 
-    for issue in issues:
-        title = (issue.get("title") or "").lower()
-        body = issue.get("body") or ""
-        if "deprecat" not in title and "brownout" not in title and "remov" not in title:
+    for runner in runners:
+        issue_id = runner.get("deprecation_issue_id")
+        if not issue_id:
             continue
-        text_low = f"{title}\n{body.lower()}"
-        for lbl in labels:
-            if re.search(rf"(?<![a-z0-9-]){re.escape(lbl.lower())}(?![a-z0-9-])", text_low):
-                fb, cutoff = parse_brownout_from_issue(body)
-                if fb is not None:
-                    prev = result.get(lbl)
-                    if prev is None or (prev[0] is not None and fb < prev[0]):
-                        result[lbl] = (fb, cutoff)
+        if issue_id not in issue_cache:
+            issue = github_api_get(f"repos/{RUNNER_IMAGES_REPO}/issues/{issue_id}", token=token)
+            body = issue.get("body") or "" if isinstance(issue, dict) else ""
+            issue_cache[issue_id] = parse_brownout_from_issue(body)
+        fb, cutoff = issue_cache[issue_id]
+        if fb is not None:
+            result[runner["os"]] = (fb, cutoff)
     return result
 
 
@@ -270,7 +275,11 @@ def _is_preview_runner(runner: dict[str, Any]) -> bool:
     return bool(runner.get("preview")) or runner["os"].lower().startswith("xcode-")
 
 
-def get_supported_runners(token: str | None = None, today: date | None = None) -> list[dict[str, Any]]:
+def get_supported_runners(
+    token: str | None = None,
+    today: date | None = None,
+    require_all_targets: bool = False,
+) -> list[dict[str, Any]]:
     """Discover one optimal active free GitHub-hosted runner per (os_family, arch).
 
     For Linux and macOS, selects the oldest active non-preview OS version per architecture so
@@ -292,7 +301,7 @@ def get_supported_runners(token: str | None = None, today: date | None = None) -
         raise RuntimeError(f"Parsed zero runners from {RUNNER_IMAGES_REPO} README")
 
     check_date = today or datetime.now(timezone.utc).date()
-    brownouts = fetch_runner_brownouts([r["os"] for r in runners], token=token)
+    brownouts = fetch_runner_brownouts(runners, token=token)
 
     by_target: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for r in runners:
@@ -304,6 +313,11 @@ def get_supported_runners(token: str | None = None, today: date | None = None) -
                 r["active"] = False
         if r["active"]:
             by_target.setdefault((r["os_family"], r["arch"]), []).append(r)
+
+    if require_all_targets:
+        missing = sorted(set(RUST_TARGET_MAP.keys()) - set(by_target.keys()))
+        if missing:
+            raise RuntimeError(f"Missing active GitHub-hosted runners for required targets: {missing}")
 
     selected: list[dict[str, Any]] = []
     for (os_family, _arch), candidates in by_target.items():
@@ -403,8 +417,11 @@ def check_latest_wheel_release_matches(
                 manifest = json.loads(text)
             except json.JSONDecodeError:
                 return False
+            wheels = manifest.get("wheels")
+            has_all_wheels = isinstance(wheels, dict) and len(wheels) >= len(RUST_TARGET_MAP)
             return (
-                manifest.get("cryptography_version") == cryptography_version
+                has_all_wheels
+                and manifest.get("cryptography_version") == cryptography_version
                 and manifest.get("python_boringssl_tag") == python_boringssl_tag
             )
     return False
@@ -420,7 +437,7 @@ def main() -> int:
 
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
 
-    runners = get_supported_runners(token=token)
+    runners = get_supported_runners(token=token, require_all_targets=True)
     crypto_ver = resolve_cryptography_version(args.cryptography_version or None)
     bssl_info = get_python_boringssl_release_info(token=token)
 

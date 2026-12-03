@@ -54,6 +54,25 @@ class TestPrepareRelease(unittest.TestCase):
             self.assertEqual(len(parsed["wheels"]), 2)
             self.assertEqual(manifest["cryptography_version"], "50.0.2")
 
+    def test_require_all_platforms_rejects_missing_wheel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inp = Path(tmp) / "all_wheels"
+            out = Path(tmp) / "release_assets"
+            d = inp / "wheel-ubuntu-22.04"
+            d.mkdir(parents=True)
+            (d / "cryptography-50.0.2-cp311-abi3-manylinux_2_34_x86_64.whl").write_bytes(b"x")
+            with self.assertRaises(RuntimeError):
+                prepare_release_assets(
+                    input_dir=inp,
+                    output_dir=out,
+                    release_tag="release-2026-12-03-1",
+                    cryptography_version="50.0.2",
+                    python_boringssl_tag="v1.2026.12.03.1310",
+                    python_version="3.15.2",
+                    boringssl_version="20261202-20687c7c5016",
+                    require_all_platforms=True,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

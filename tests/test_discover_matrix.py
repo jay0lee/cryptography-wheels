@@ -87,19 +87,41 @@ dependencies = ["urllib3>=2.0.0"]
 ## Available Images
 | Image | Architecture | YAML Label | Included Software |
 |-------|--------------|------------|-------------------|
-| Ubuntu 22.04 | x64 | `ubuntu-22.04` | ... |
+| Ubuntu 22.04 [![deprecated]](https://github.com/actions/runner-images/issues/9999) | x64 | `ubuntu-22.04` | ... |
 | Ubuntu 24.04 | x64 | `ubuntu-24.04` | ... |
 """
-        mock_issues = [
-            {
-                "title": "Ubuntu 22.04 deprecation",
-                "body": "ubuntu-22.04 brownouts start November 23, 2026.",
-            }
-        ]
+        mock_issue = {
+            "title": "Ubuntu 22.04 deprecation",
+            "body": "ubuntu-22.04 brownouts start November 23, 2026.",
+        }
         with patch("scripts.discover_matrix.http_get_text", return_value=sample_readme):
-            with patch("scripts.discover_matrix.github_api_get", return_value=mock_issues):
+            with patch("scripts.discover_matrix.github_api_get", return_value=mock_issue):
                 active = get_supported_runners(today=date(2026, 11, 22))
         self.assertEqual([r["os"] for r in active], ["ubuntu-24.04"])
+
+    def test_get_supported_runners_ignores_migration_targets_without_badge(self):
+        sample_readme = """
+## Available Images
+| Image | Architecture | YAML Label | Included Software |
+|-------|--------------|------------|-------------------|
+| Windows 11 Arm64 | arm64 | `windows-11-arm` or `windows-11-vs2026-arm` | ... |
+"""
+        with patch("scripts.discover_matrix.http_get_text", return_value=sample_readme):
+            with patch("scripts.discover_matrix.github_api_get") as mock_api:
+                active = get_supported_runners(today=date(2026, 12, 3))
+        self.assertEqual([r["os"] for r in active], ["windows-11-arm"])
+        mock_api.assert_not_called()
+
+    def test_get_supported_runners_require_all_targets_raises_when_missing(self):
+        sample_readme = """
+## Available Images
+| Image | Architecture | YAML Label | Included Software |
+|-------|--------------|------------|-------------------|
+| Ubuntu 24.04 | x64 | `ubuntu-24.04` | ... |
+"""
+        with patch("scripts.discover_matrix.http_get_text", return_value=sample_readme):
+            with self.assertRaises(RuntimeError):
+                get_supported_runners(today=date(2026, 12, 3), require_all_targets=True)
 
     def test_get_supported_runners_selects_one_per_os_family_and_arch(self):
         sample_readme = """
@@ -153,11 +175,20 @@ dependencies = ["urllib3>=2.0.0"]
                 {"name": "manifest.json", "browser_download_url": "https://example.com/manifest.json"}
             ]
         }
-        mock_manifest = '{"cryptography_version": "50.0.2", "python_boringssl_tag": "v1.2026.11.22.0400"}'
+        mock_manifest = (
+            '{"cryptography_version": "50.0.2", "python_boringssl_tag": "v1.2026.11.22.0400", '
+            '"wheels": {"a": {}, "b": {}, "c": {}, "d": {}, "e": {}, "f": {}}}'
+        )
+        incomplete_manifest = (
+            '{"cryptography_version": "50.0.2", "python_boringssl_tag": "v1.2026.11.22.0400", '
+            '"wheels": {"a": {}, "b": {}, "c": {}, "d": {}, "e": {}}}'
+        )
         with patch("scripts.discover_matrix.github_api_get", return_value=mock_release):
             with patch("scripts.discover_matrix.http_get_text", return_value=mock_manifest):
                 self.assertTrue(check_latest_wheel_release_matches("jay0lee/cryptography-wheels", "50.0.2", "v1.2026.11.22.0400"))
                 self.assertFalse(check_latest_wheel_release_matches("jay0lee/cryptography-wheels", "50.0.3", "v1.2026.11.22.0400"))
+            with patch("scripts.discover_matrix.http_get_text", return_value=incomplete_manifest):
+                self.assertFalse(check_latest_wheel_release_matches("jay0lee/cryptography-wheels", "50.0.2", "v1.2026.11.22.0400"))
 
 
 if __name__ == "__main__":
